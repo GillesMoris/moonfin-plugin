@@ -159,6 +159,102 @@ public static class ArrQueue
     }
 
     /// <summary>
+    /// Imports a finished download the arr holds back for a person to confirm, such as a release
+    /// it matched to the title by id because its name doesn't parse to it. Asks the arr which files
+    /// the download has, leaves out samples, takes the biggest file for a movie and every file the
+    /// arr matched to episodes for a series, and starts the arr's own manual import. The import
+    /// runs on in the arr: the answer says it was started and with how many files.
+    /// </summary>
+    public static async Task<ArrAnswer> ImportAsync(ArrSend send, bool isSonarr, int queueId)
+    {
+        if (queueId <= 0) return Error(400, "A positive queue id is required");
+
+        var queue = await send(HttpMethod.Get, "api/v3/queue?page=1&pageSize=" + QueuePageSize.ToString(CultureInfo.InvariantCulture), null).ConfigureAwait(false);
+        if (!queue.Ok) return Failed(queue, isSonarr);
+
+        JsonArray? records;
+        try
+        {
+            records = (queue.Body == null ? null : JsonNode.Parse(queue.Body) as JsonObject)?["records"] as JsonArray;
+        }
+        catch (JsonException)
+        {
+            records = null;
+        }
+
+        if (records == null) return Unreadable(isSonarr);
+
+        var target = records.OfType<JsonObject>().FirstOrDefault(r => Int(r["id"]) == queueId);
+        if (target == null) return Error(404, "That download is no longer in the " + Service(isSonarr) + " queue");
+
+        var downloadId = Text(target["downloadId"]);
+        var ownerKey = isSonarr ? "seriesId" : "movieId";
+        var owner = Int(target[ownerKey]);
+        if (string.IsNullOrEmpty(downloadId) || owner == null) return Error(409, "The download client hasn't reported this download yet");
+
+        var sharing = records.OfType<JsonObject>()
+            .Where(r => string.Equals(Text(r["downloadId"]), downloadId, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+
+        var path = "api/v3/manualimport?downloadId=" + Uri.EscapeDataString(downloadId!) + "&" + ownerKey + "="
+            + owner.Value.ToString(CultureInfo.InvariantCulture) + "&filterExistingFiles=false";
+        var candidates = await send(HttpMethod.Get, path, null).ConfigureAwait(false);
+        if (!candidates.Ok) return Failed(candidates, isSonarr);
+
+        var items = (ParseArray(candidates.Body) ?? new JsonArray()).OfType<JsonObject>()
+            .Where(i => !((i["rejections"] as JsonArray) ?? new JsonArray()).OfType<JsonObject>()
+                .Any(r => (Text(r["reason"]) ?? string.Empty).Contains("sample", StringComparison.OrdinalIgnoreCase)))
+            .ToList();
+
+        var files = new JsonArray();
+        if (isSonarr)
+        {
+            foreach (var item in items)
+            {
+                var episodes = ((item["episodes"] as JsonArray) ?? new JsonArray()).OfType<JsonObject>()
+                    .Select(e => Int(e["id"])).Where(id => id != null).Select(id => (JsonNode)JsonValue.Create(id!.Value)!).ToList();
+                // One file for one queued episode is that episode, even when its name doesn't say so.
+                if (episodes.Count == 0 && items.Count == 1 && sharing.Count == 1 && Int(target["episodeId"]) is int episodeId)
+                {
+                    episodes.Add(JsonValue.Create(episodeId)!);
+                }
+
+                if (episodes.Count == 0) continue;
+                var file = ImportFile(item, downloadId!);
+                file["seriesId"] = owner.Value;
+                file["episodeIds"] = new JsonArray(episodes.ToArray());
+                files.Add(file);
+            }
+        }
+        else if (items.OrderByDescending(i => Long(i["size"]) ?? 0).FirstOrDefault() is JsonObject movie)
+        {
+            var file = ImportFile(movie, downloadId!);
+            file["movieId"] = owner.Value;
+            files.Add(file);
+        }
+
+        if (files.Count == 0) return Error(422, "No file in this download that " + Service(isSonarr) + " can match to the title");
+
+        var command = new JsonObject { ["name"] = "ManualImport", ["importMode"] = "auto", ["files"] = files };
+        var started = await send(HttpMethod.Post, "api/v3/command", Encoding.UTF8.GetBytes(command.ToJsonString())).ConfigureAwait(false);
+        if (!started.Ok) return Failed(started, isSonarr);
+
+        var body = new JsonObject { ["importing"] = files.Count };
+        return new ArrAnswer(200, Encoding.UTF8.GetBytes(body.ToJsonString()));
+    }
+
+    private static JsonObject ImportFile(JsonObject item, string downloadId)
+    {
+        var file = new JsonObject { ["downloadId"] = downloadId };
+        foreach (var name in new[] { "path", "quality", "languages", "releaseGroup", "indexerFlags" })
+        {
+            if (item[name] is JsonNode value) file[name] = value.DeepClone();
+        }
+
+        return file;
+    }
+
+    /// <summary>
     /// Which server holds a queue id, for a removal that doesn't name its server. Queue ids are only
     /// unique within one server, so the id must be on exactly one server and every queue must have
     /// been read: an id on more than one server is a 409, and a server that couldn't be read returns
@@ -434,6 +530,9 @@ public static class ArrQueue
 
     private static int? Int(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<int>(out var number) ? number : (int?)null;
+
+    private static long? Long(JsonNode? node) =>
+        node is JsonValue value && value.TryGetValue<long>(out var number) ? number : (long?)null;
 
     private static bool? Bool(JsonNode? node) =>
         node is JsonValue value && value.TryGetValue<bool>(out var flag) ? flag : (bool?)null;

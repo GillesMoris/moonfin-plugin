@@ -390,6 +390,36 @@ public class SeerrProxyController : ControllerBase
     [ProducesResponseType(StatusCodes.Status200OK)]
     public Task<IActionResult> RemoveSonarrQueueItem(int id, [FromQuery] string? server) => RemoveArrQueueItem("sonarr", id, server);
 
+    /// <summary>
+    /// Imports a finished Radarr download that waits for someone to confirm it, such as a release
+    /// matched to the movie by id. server is the queue item's server id.
+    /// </summary>
+    [HttpPost("Radarr/Queue/{id:int}/Import")]
+    [Authorize(Policy = "RequiresElevation")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public Task<IActionResult> ImportRadarrQueueItem(int id, [FromQuery] string? server) => ImportArrQueueItem("radarr", id, server);
+
+    /// <summary>
+    /// Imports a finished Sonarr download that waits for someone to confirm it. Every episode the
+    /// download holds is imported. server is the queue item's server id.
+    /// </summary>
+    [HttpPost("Sonarr/Queue/{id:int}/Import")]
+    [Authorize(Policy = "RequiresElevation")]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public Task<IActionResult> ImportSonarrQueueItem(int id, [FromQuery] string? server) => ImportArrQueueItem("sonarr", id, server);
+
+    private async Task<IActionResult> ImportArrQueueItem(string service, int id, string? server)
+    {
+        if (!SeerrConfigured())
+        {
+            return StatusCode(StatusCodes.Status503ServiceUnavailable,
+                new { error = "Seerr integration is not enabled" });
+        }
+
+        var result = await _sessionService.ImportArrQueueItemAsync(service, id, server, HttpContext.RequestAborted);
+        return ArrResult(result);
+    }
+
     private async Task<IActionResult> GetArrQueue(string service, string? titleId)
     {
         if (!SeerrConfigured())

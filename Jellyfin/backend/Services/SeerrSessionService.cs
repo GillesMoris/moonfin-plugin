@@ -1093,6 +1093,43 @@ public class SeerrSessionService
         return ToProxyResponse(await ArrQueue.RemoveAsync(ArrSender(service, server, cancellationToken), isSonarr, queueId));
     }
 
+    /// <summary>
+    /// Imports a finished download the arr holds back for a person to confirm. Finds the server the
+    /// way <see cref="RemoveArrQueueItemAsync"/> does.
+    /// </summary>
+    public async Task<SeerrProxyResponse> ImportArrQueueItemAsync(string service, int queueId, string? serverId = null, CancellationToken cancellationToken = default)
+    {
+        var isSonarr = string.Equals(service, "sonarr", StringComparison.OrdinalIgnoreCase);
+        var (servers, error) = await ResolveArrServersAsync(service, isSonarr, include4k: false);
+        if (servers == null)
+        {
+            return QueueError(error!);
+        }
+
+        ArrServerConnection? server;
+        if (string.IsNullOrWhiteSpace(serverId))
+        {
+            var (index, notFound) = await ArrQueue.LocateAsync(servers.Select(s => ArrSender(service, s, cancellationToken)).ToList(), isSonarr, queueId);
+            if (index == null)
+            {
+                return ToProxyResponse(notFound!);
+            }
+
+            server = servers[index.Value];
+        }
+        else
+        {
+            server = ArrServers.Pick(servers, s => s.Id, serverId);
+            if (server == null)
+            {
+                return CalendarError(404, $"No {service} server with id {serverId} is set up in Seerr");
+            }
+        }
+
+        _logger.LogInformation("Importing {Service} queue entry {QueueId} on {Server}", service, queueId, server.Info.Name);
+        return ToProxyResponse(await ArrQueue.ImportAsync(ArrSender(service, server, cancellationToken), isSonarr, queueId));
+    }
+
     private ArrSend ArrSender(string service, ArrServerConnection server, CancellationToken cancellationToken) =>
         async (method, pathAndQuery, body) =>
         {

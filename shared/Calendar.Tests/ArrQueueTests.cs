@@ -334,6 +334,65 @@ public class ArrQueueTests
     }
 
     [Fact]
+    public async Task ImportingAMovieTakesItsBiggestFileAndLeavesSamplesOut()
+    {
+        var arr = new FakeArr()
+            .On("api/v3/queue?page=1&pageSize=1000", """{"records":[{"id":7,"movieId":3,"downloadId":"ABC"}]}""")
+            .On("api/v3/manualimport?downloadId=ABC&movieId=3&filterExistingFiles=false", """
+                [{"path":"/d/movie.mkv","size":900,"quality":{"quality":{"id":7}},"languages":[{"id":1}],"releaseGroup":"GRP"},
+                 {"path":"/d/sample.mkv","size":2000,"rejections":[{"reason":"Sample"}]},
+                 {"path":"/d/extra.mkv","size":50}]
+                """)
+            .On("api/v3/command", """{"id":99}""", method: HttpMethod.Post);
+
+        var answer = await ArrQueue.ImportAsync(arr.Send, isSonarr: false, 7);
+
+        Assert.Equal(200, answer.StatusCode);
+        Assert.Equal(1, (int)Json(answer)["importing"]!);
+        var command = JsonNode.Parse(arr.Bodies.Last())!;
+        Assert.Equal("ManualImport", (string?)command["name"]);
+        var file = command["files"]!.AsArray().Single()!;
+        Assert.Equal("/d/movie.mkv", (string?)file["path"]);
+        Assert.Equal(3, (int)file["movieId"]!);
+        Assert.Equal("ABC", (string?)file["downloadId"]);
+    }
+
+    [Fact]
+    public async Task ImportingASeriesFileTakesTheQueuedEpisodeWhenTheNameSaysNone()
+    {
+        var arr = new FakeArr()
+            .On("api/v3/queue?page=1&pageSize=1000", """{"records":[{"id":11,"seriesId":4,"episodeId":40,"downloadId":"EP"}]}""")
+            .On("api/v3/manualimport?downloadId=EP&seriesId=4&filterExistingFiles=false", """[{"path":"/d/ep.mkv","size":5,"episodes":[]}]""")
+            .On("api/v3/command", """{"id":1}""", method: HttpMethod.Post);
+
+        var answer = await ArrQueue.ImportAsync(arr.Send, isSonarr: true, 11);
+
+        Assert.Equal(200, answer.StatusCode);
+        var file = JsonNode.Parse(arr.Bodies.Last())!["files"]!.AsArray().Single()!;
+        Assert.Equal([40], file["episodeIds"]!.AsArray().Select(n => (int)n!).ToArray());
+        Assert.Equal(4, (int)file["seriesId"]!);
+    }
+
+    [Fact]
+    public async Task ADownloadWithNothingToMatchIsNotImported()
+    {
+        var arr = new FakeArr()
+            .On("api/v3/queue?page=1&pageSize=1000", """{"records":[{"id":11,"seriesId":4,"downloadId":"PACK"},{"id":12,"seriesId":4,"downloadId":"PACK"}]}""")
+            .On("api/v3/manualimport?downloadId=PACK&seriesId=4&filterExistingFiles=false", """[{"path":"/d/a.mkv","episodes":[]}]""");
+
+        Assert.Equal(422, (await ArrQueue.ImportAsync(arr.Send, isSonarr: true, 11)).StatusCode);
+        Assert.DoesNotContain(arr.Requested, r => r.StartsWith("POST", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task ImportingADownloadThatLeftTheQueueIsA404()
+    {
+        var arr = new FakeArr().On("api/v3/queue?page=1&pageSize=1000", """{"records":[]}""");
+
+        Assert.Equal(404, (await ArrQueue.ImportAsync(arr.Send, isSonarr: false, 7)).StatusCode);
+    }
+
+    [Fact]
     public async Task RemovingOneDownloadBlocklistsItAndLetsTheArrSearchAgain()
     {
         var arr = new FakeArr()
