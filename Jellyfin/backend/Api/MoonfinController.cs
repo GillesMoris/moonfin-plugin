@@ -158,6 +158,9 @@ public class MoonfinController : ControllerBase
             ArrQueueAvailable = config?.SeerrEnabled == true && !string.IsNullOrEmpty(config.GetEffectiveSeerrUrl()),
             SocketRelay = config?.EnableSocketRelay ?? false,
             PushSupported = config?.PushEnabled ?? false,
+            StreamingServicesSupported = true,
+            StreamingServiceIds = config?.StreamingServiceIds ?? new List<int>(),
+            StreamingFreeCounts = config?.StreamingFreeCounts ?? false,
             DefaultSettings = _settingsService.AdminDefaultsFor(profile)
         });
     }
@@ -1937,6 +1940,21 @@ public class MoonfinPingResponse
 
     [JsonPropertyName("defaultSettings")]
     public MoonfinSettingsProfile? DefaultSettings { get; set; }
+
+    /// <summary>
+    /// True when this plugin has the Tmdb/WatchProviders endpoint and the settings below. Older
+    /// plugins leave it out, so the app shows the services Seerr lists and marks none as owned.
+    /// </summary>
+    [JsonPropertyName("streamingServicesSupported")]
+    public bool? StreamingServicesSupported { get; set; }
+
+    /// <summary>TMDB watch provider ids of the services the household already has.</summary>
+    [JsonPropertyName("streamingServiceIds")]
+    public List<int>? StreamingServiceIds { get; set; }
+
+    /// <summary>Whether free services (with or without ads) count as the household's own.</summary>
+    [JsonPropertyName("streamingFreeCounts")]
+    public bool? StreamingFreeCounts { get; set; }
 }
 
 /// <summary>

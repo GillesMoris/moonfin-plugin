@@ -724,6 +724,102 @@ public class TmdbController : ControllerBase
         return details == null ? NotFound() : Ok(details);
     }
 
+    private static readonly ConcurrentDictionary<string, (TmdbWatchProvidersResponse Response, DateTimeOffset CachedAt)> _watchProvidersCache = new();
+    private static readonly TimeSpan WatchProvidersCacheTtl = TimeSpan.FromHours(12);
+
+    /// <summary>
+    /// Where a title streams in one region: subscription, free and free-with-ads offers from TMDB.
+    /// Seerr passes on only the subscription ones, so free services like public broadcasters'
+    /// players are missing there.
+    /// </summary>
+    /// <param name="type">movie or tv.</param>
+    /// <param name="tmdbId">TMDB id of the title.</param>
+    /// <param name="region">Two-letter region, such as BE.</param>
+    /// <param name="cancellationToken">Cancellation token.</param>
+    [HttpGet("WatchProviders")]
+    [Authorize]
+    [ProducesResponseType(StatusCodes.Status200OK)]
+    public async Task<ActionResult<TmdbWatchProvidersResponse>> GetWatchProviders(
+        [FromQuery] string? type,
+        [FromQuery] long tmdbId,
+        [FromQuery] string? region,
+        CancellationToken cancellationToken)
+    {
+        var mediaType = string.Equals(type, "tv", StringComparison.OrdinalIgnoreCase) ? "tv" : "movie";
+        var regionCode = (region ?? string.Empty).Trim().ToUpperInvariant();
+        if (tmdbId <= 0 || regionCode.Length != 2)
+        {
+            return Ok(new TmdbWatchProvidersResponse { Success = false, Error = "A TMDB id and a two-letter region are required." });
+        }
+
+        var apiKey = await GetUserApiKey();
+        if (string.IsNullOrWhiteSpace(apiKey))
+        {
+            return Ok(new TmdbWatchProvidersResponse { Success = false, Error = "No TMDB API key configured." });
+        }
+
+        var cacheKey = $"{mediaType}:{tmdbId}:{regionCode}";
+        if (_watchProvidersCache.TryGetValue(cacheKey, out var cached) && DateTimeOffset.UtcNow - cached.CachedAt < WatchProvidersCacheTtl)
+        {
+            return Ok(cached.Response);
+        }
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, $"https://api.themoviedb.org/3/{mediaType}/{tmdbId}/watch/providers");
+            ApplyAuth(request, apiKey);
+            using var response = await CreateClient().SendAsync(request, cancellationToken).ConfigureAwait(false);
+            if (!response.IsSuccessStatusCode)
+            {
+                return Ok(new TmdbWatchProvidersResponse { Success = false, Error = $"TMDB returned status {(int)response.StatusCode}" });
+            }
+
+            using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false));
+            var result = new TmdbWatchProvidersResponse { Success = true, Region = regionCode };
+            if (doc.RootElement.TryGetProperty("results", out var results)
+                && results.TryGetProperty(regionCode, out var offers))
+            {
+                result.Flatrate = ReadProviders(offers, "flatrate");
+                result.Free = ReadProviders(offers, "free");
+                result.Ads = ReadProviders(offers, "ads");
+            }
+
+            _watchProvidersCache[cacheKey] = (result, DateTimeOffset.UtcNow);
+            return Ok(result);
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        {
+            return Ok(new TmdbWatchProvidersResponse { Success = false, Error = "TMDB could not be reached." });
+        }
+    }
+
+    private static List<TmdbWatchProvider> ReadProviders(JsonElement offers, string kind)
+    {
+        var list = new List<TmdbWatchProvider>();
+        if (!offers.TryGetProperty(kind, out var items) || items.ValueKind != JsonValueKind.Array)
+        {
+            return list;
+        }
+
+        foreach (var item in items.EnumerateArray())
+        {
+            if (!item.TryGetProperty("provider_id", out var id) || !id.TryGetInt32(out var providerId))
+            {
+                continue;
+            }
+
+            list.Add(new TmdbWatchProvider
+            {
+                Id = providerId,
+                Name = item.TryGetProperty("provider_name", out var name) ? name.GetString() : null,
+                LogoPath = item.TryGetProperty("logo_path", out var logo) ? logo.GetString() : null,
+                DisplayPriority = item.TryGetProperty("display_priority", out var prio) && prio.TryGetInt32(out var p) ? p : 0
+            });
+        }
+
+        return list;
+    }
+
     private async Task<string?> GetUserApiKey()
     {
         var userId = this.GetUserIdFromClaims();
@@ -777,6 +873,48 @@ public class TmdbController : ControllerBase
 }
 
 // ===== Response Models =====
+
+/// <summary>
+/// Where a title streams in one region, by kind of offer.
+/// </summary>
+public class TmdbWatchProvidersResponse
+{
+    [JsonPropertyName("success")]
+    public bool Success { get; set; }
+
+    [JsonPropertyName("error")]
+    public string? Error { get; set; }
+
+    [JsonPropertyName("region")]
+    public string? Region { get; set; }
+
+    [JsonPropertyName("flatrate")]
+    public List<TmdbWatchProvider> Flatrate { get; set; } = new();
+
+    [JsonPropertyName("free")]
+    public List<TmdbWatchProvider> Free { get; set; } = new();
+
+    [JsonPropertyName("ads")]
+    public List<TmdbWatchProvider> Ads { get; set; } = new();
+}
+
+/// <summary>
+/// One streaming service offering a title. LogoPath is a TMDB image path.
+/// </summary>
+public class TmdbWatchProvider
+{
+    [JsonPropertyName("id")]
+    public int Id { get; set; }
+
+    [JsonPropertyName("name")]
+    public string? Name { get; set; }
+
+    [JsonPropertyName("logoPath")]
+    public string? LogoPath { get; set; }
+
+    [JsonPropertyName("displayPriority")]
+    public int DisplayPriority { get; set; }
+}
 
 /// <summary>
 /// Single episode rating response returned to the client.
