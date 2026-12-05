@@ -59,6 +59,17 @@ public class PluginConfiguration : BasePluginConfiguration, IGamesConfig
     public bool CalendarAdminsOnly { get; set; }
 
     /// <summary>
+    /// TMDB watch provider ids of the streaming services the household already has, such as 8 for
+    /// Netflix. The apps point these out on a title so nobody requests what they can already stream.
+    /// </summary>
+    public List<int> StreamingServiceIds { get; set; } = new();
+
+    /// <summary>
+    /// Counts services that are free to watch (TMDB's "free" and "ads" offers) as the household's own.
+    /// </summary>
+    public bool StreamingFreeCounts { get; set; }
+
+    /// <summary>
     /// How many days before today the calendar can reach.
     /// </summary>
     public int CalendarDaysBack { get; set; } = 14;
